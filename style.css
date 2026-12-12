@@ -25,8 +25,13 @@ a { color: var(--green); text-underline-offset: .22em; }
 button { min-height: 2.75rem; border: 1px solid #a8bdb0; border-radius: .55rem; padding: .48rem .85rem; background: white; color: var(--green); font-weight: 700; cursor: pointer; }
 button:hover:not(:disabled) { background: #e7f1e9; }
 button:disabled { opacity: .55; cursor: default; }
-.primary { background: var(--green); color: white; border-color: var(--green); }
+.primary, .application-link { background: var(--green); color: white; border-color: var(--green); }
 .primary:hover:not(:disabled) { background: #103f2f; }
+.application-link { display: inline-flex; align-items: center; min-height: 2.75rem; padding: .48rem .85rem; border-radius: .55rem; font-weight: 700; }
+.application-link:hover { background: #103f2f; }
+.condition-lists { display: grid; gap: .5rem; margin-bottom: .75rem; }
+.condition-lists details { background: #f6f8f5; border: 1px solid var(--line); border-radius: .55rem; padding: .55rem .75rem; }
+.condition-lists p, .condition-lists ul { margin: .35rem 0 0; }
 main { min-height: 65vh; padding-block: 2rem 3.5rem; }
 .hero { padding: clamp(1.25rem, 5vw, 3.5rem); border-radius: 1.45rem; background: radial-gradient(ellipse at 95% 0%, #29694d, transparent 62%), #103e2e; color: white; }
 .eyebrow { font-size: .9rem; font-weight: 750; letter-spacing: .04em; }

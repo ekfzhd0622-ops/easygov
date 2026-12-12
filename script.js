@@ -39,7 +39,7 @@ function buildPolicies(data) {
   const savingMonth = question("birthMonth", "태어난 달은 언제인가요?", "출생연도가 공고 범위의 시작 또는 끝에 해당해 출생월을 확인합니다.",
     Array.from({ length: 12 }, (_, index) => [at(index + 1), (index + 1) + "월"]), null, edgeMonth);
   const rentExclusions = r.exclusions.map((label, index) => question(
-    "rentExclusion" + index, label + "에 해당하나요?",
+    "rentExclusion" + index, index === 2 ? "별도 계약 예외가 적용되지 않는 다인 전대차에 해당하나요?" : label + "에 해당하나요?",
     [
       "임차는 집을 빌려 쓰는 것을 뜻합니다. 2촌 이내 혈족은 부모·자녀, 형제자매, 조부모·손자녀 등이 해당합니다. 배우자의 혈족도 확인하세요.",
       "임대차계약서에서 공공임대주택 여부를 확인하세요.",
@@ -66,6 +66,7 @@ function buildPolicies(data) {
   return [
     {
       policy: rent,
+      applicationLink: { url: rent.sources[1], label: "서대문구청 공식 모집 안내 보기" },
       target: `2026년 기준 ${r.birthYear.join("~")}년생으로, 부모와 따로 살며 본인 소유 주택 없이 월세로 사는 청년. 청년가구와 적용 대상 원가구의 소득·재산 기준 등을 확인합니다.`,
       terms: [
         ["임차", "계약을 맺고 집을 빌려 쓰는 것을 뜻합니다."],
@@ -91,6 +92,7 @@ function buildPolicies(data) {
     },
     {
       policy: job,
+      applicationLink: { url: job.sources[3], label: "고용24에서 접수 여부 확인" },
       target: `취업을 준비하는 ${youngest}~${oldest}세 청년. I유형 청년 선발형과 II유형 청년의 기준을 별도로 확인합니다.`,
       terms: [["청년 선발형", "I유형 중 청년이 지원할 수 있는 경로입니다. 기본 조건을 충족해도 선발 여부는 기관에서 결정합니다."]],
       groups: [
@@ -103,6 +105,10 @@ function buildPolicies(data) {
         ] },
         { title: "II유형 청년", questions: [...jobCommon, manualJob("jobManualII", "II유형")] }
       ],
+      ageConfirmed: answers => {
+        const age = employmentAge(answers);
+        return age > youngest && age <= oldest;
+      },
       checkAge: answers => {
         if (!answers.birthYear || answers.birthYear === UNKNOWN) return null;
         const age = employmentAge(answers);
@@ -112,10 +118,11 @@ function buildPolicies(data) {
     },
     {
       policy: savings,
+      applicationLink: { url: savings.sources[2], label: "2026년 공식 모집 안내 보기" },
       target: `2026년 공고 출생월 범위(${firstMonth}~${lastMonth})에 해당하고 근로·사업소득과 가구 소득인정액 기준을 충족하는 청년.`,
       terms: [["소득인정액", "복지사업에서 소득과 재산 등을 반영해 계산한 금액입니다. 행정복지센터에서 이 사업 기준으로 확인하세요."]],
       groups: [{ title: "", questions: [
-        { ...birthYear, expected: value => yearIn(value, [Number(firstMonth.slice(0, 4)), Number(lastMonth.slice(0, 4))]) },
+        { ...birthYear, deferPass: edgeMonth, expected: value => yearIn(value, [Number(firstMonth.slice(0, 4)), Number(lastMonth.slice(0, 4))]) },
         { ...savingMonth, expected: (value, answers) => {
           const date = answers.birthYear + "-" + value;
           return date >= firstMonth && date <= lastMonth;
@@ -134,32 +141,41 @@ function buildPolicies(data) {
   ];
 }
 
-function relevantQuestions(policies, answers) {
-  const questions = policies.flatMap(item => item.groups.flatMap(group => group.questions));
+function relevantQuestions(policies, answers, skipFailed = false) {
+  const questions = policies.flatMap(item => {
+    const results = skipFailed ? evaluate(item, answers) : null;
+    return item.groups.flatMap((group, index) => results?.[index].status === FAIL ? [] : group.questions);
+  });
   return [...new Map(questions.filter(q => q.active(answers)).map(q => [q.id, q])).values()];
 }
 
 function evaluate(item, answers) {
   return item.groups.map(group => {
+    const passed = [];
     const failed = [];
     const review = [];
     const ageIssue = item.checkAge?.(answers);
     if (ageIssue) failed.push(ageIssue);
+    if (item.ageConfirmed?.(answers)) passed.push("2026년 청년 연령 범위에 해당합니다.");
     for (const q of group.questions.filter(q => q.active(answers))) {
       const value = answers[q.id];
       if (!value || value === UNKNOWN) {
         const label = q.id === "rentException" ? "원가구 심사 예외 및 소득·재산 적용 여부" : q.label;
-        review.push({ label, help: q.help });
+        review.push({ label, help: q.help, answered: value === UNKNOWN });
         continue;
       }
       const matches = typeof q.expected === "function" ? q.expected(value, answers) : !q.expected || q.expected === value;
+      const selected = q.options.find(([key]) => key === value)?.[1];
       if (!matches) {
-        const selected = q.options.find(([key]) => key === value)?.[1];
         const expected = q.options.find(([key]) => key === q.expected)?.[1];
         failed.push(q.label + " 응답 " + selected + (expected ? " · 충족 기준 " + expected : " · 2026년 공고 출생 범위 밖"));
+      } else if (q.expected && !q.deferPass?.(answers)) {
+        passed.push(q.label + " 응답 " + selected);
+      } else if (q.id === "rentException" && value === "yes") {
+        passed.push("원가구 예외 해당 · 원가구 소득·재산 심사 미적용");
       }
     }
-    return { title: group.title, status: failed.length ? FAIL : review.length ? REVIEW : PASS, failed, review };
+    return { title: group.title, status: failed.length ? FAIL : review.length ? REVIEW : PASS, passed, failed, review };
   });
 }
 
@@ -211,6 +227,7 @@ function startApp(data) {
       <span class="badge">${escape(policy.category)}</span>
       <h3>${escape(policy.name)}</h3>
       <p class="muted">${escape(policy.benefit)}</p>
+      <p class="muted"><strong>신청 상태</strong> · ${escape(policy.applicationStatus.replace("; ", " · "))}</p>
       ${policyActions(policy)}
     </article>`).join("")}</div>`;
   }
@@ -249,7 +266,8 @@ function startApp(data) {
   }
 
   function nextQuestion() {
-    const relevant = relevantQuestions(flow.items, answers).filter(q => !flow.answeredOnly || answers[q.id]);
+    const relevant = relevantQuestions(flow.items, answers, !flow.editing && flow.items.length > 1)
+      .filter(q => !flow.answeredOnly || answers[q.id]);
     const next = relevant.find(q => flow.editing
       ? !flow.history.includes(q.id)
       : !answers[q.id] || flow.revisit.includes(q.id));
@@ -263,7 +281,7 @@ function startApp(data) {
   function renderQuestion(q, relevant = relevantQuestions(flow.items, answers)) {
     if (flow.answeredOnly) relevant = relevant.filter(item => answers[item.id]);
     flow.current = q;
-    const position = relevant.findIndex(item => item.id === q.id) + 1;
+    const position = Math.max(1, relevant.findIndex(item => item.id === q.id) + 1);
     const options = [...q.options, [UNKNOWN, "모르겠어요"]];
     const value = answers[q.id] || "";
     const choices = q.select
@@ -294,18 +312,29 @@ function startApp(data) {
     </section>`);
   }
 
-  function resultCard(item, groups) {
+  function resultCard(item, groups, comparison) {
     const { policy } = item;
     return `<article class="panel">
       <h3>${escape(policy.name)}</h3>
-      ${groups.map(group => `<section class="section">
+      ${groups.map(group => {
+        const review = comparison && group.status === FAIL ? group.review.filter(condition => condition.answered) : group.review;
+        return `<section class="section">
         ${group.title ? `<h4>${escape(group.title)}</h4>` : ""}
         <span class="badge ${group.status === FAIL ? "fail" : group.status === REVIEW ? "review" : ""}">${group.status}</span>
-        ${group.failed.length ? `<details><summary>미충족 사유 보기</summary><ul>
-          ${group.failed.map(reason => `<li>${escape(reason)}</li>`).join("")}</ul></details>` : ""}
-        ${group.review.length ? `<details ${group.status === REVIEW ? "open" : ""}><summary>추가 확인 항목 및 확인 방법</summary><ul>
-          ${group.review.map(({ label, help }) => `<li><strong>${escape(label)}</strong><br>${escape(help)}</li>`).join("")}</ul></details>` : ""}
-      </section>`).join("")}
+        <div class="condition-lists">
+          <details open><summary>충족 조건 (${group.passed.length})</summary>
+            ${group.passed.length ? `<ul>${group.passed.map(reason => `<li>${escape(reason)}</li>`).join("")}</ul>` : "<p>확인된 항목이 없습니다.</p>"}
+          </details>
+          <details open><summary>미충족 조건 (${group.failed.length})</summary>
+            ${group.failed.length ? `<ul>${group.failed.map(reason => `<li>${escape(reason)}</li>`).join("")}</ul>` : "<p>확인된 항목이 없습니다.</p>"}
+          </details>
+          <details open><summary>추가 확인 필요 조건 (${review.length})</summary>
+            ${review.length ? `<ul>${review.map(({ label, help }) => `<li><strong>${escape(label)}</strong><br>${escape(help)}</li>`).join("")}</ul>` : "<p>표시할 항목이 없습니다.</p>"}
+          </details>
+        </div>
+        ${comparison && review.length < group.review.length ? '<p class="muted">필수 조건 미충족으로 답하지 않은 후속 조건은 생략했습니다.</p>' : ""}
+      </section>`;
+      }).join("")}
       <p class="note section"><strong>신청 상태</strong><br>${escape(policy.applicationStatus.replace("; ", " · "))}</p>
       <p class="muted">${escape(policy.caution)}</p>
       <button data-action="detail" data-id="${policy.id}" aria-label="${escape(policy.name)} 상세정보">상세정보</button>
@@ -318,23 +347,25 @@ function startApp(data) {
     returnTo = () => results(items);
     const comparison = items.length > 1;
     const rows = items.map(item => ({ item, groups: evaluate(item, answers) }));
+    const hasPending = relevantQuestions(items, answers, comparison).some(q => !answers[q.id]);
     const section = (status, title) => {
       const matching = rows.map(({ item, groups }) => ({ item, groups: groups.filter(group => group.status === status) }))
         .filter(({ groups }) => groups.length);
       return `<section class="section stack"><h2>${title}</h2>${matching.length
-        ? matching.map(({ item, groups }) => resultCard(item, groups)).join("")
+        ? matching.map(({ item, groups }) => resultCard(item, groups, comparison)).join("")
         : "<p>해당 후보가 없습니다.</p>"}</section>`;
     };
     show(`<div class="narrow">
       <h1>${comparison ? "맞춤 정책 비교" : "자격 확인 결과"}</h1>
       <p class="note">${escape(data.notice)}</p>
+      ${hasPending ? `<button class="primary" data-action="continue">${comparison ? "남은 추천 조건 확인" : "남은 자격 조건 확인"}</button>` : ""}
       ${comparison ? section(PASS, "기본 조건 충족 후보") + section(REVIEW, "추가 확인 후보") + section(FAIL, "조건 미충족")
         : resultCard(rows[0].item, rows[0].groups)}
     </div>`);
   }
 
   function details(item, back) {
-    const { policy, target, terms } = item;
+    const { policy, target, terms, applicationLink } = item;
     const sourceName = url => {
       const domain = new URL(url).hostname;
       const names = {
@@ -361,6 +392,7 @@ function startApp(data) {
         <dt>신청 상태</dt><dd>${escape(policy.applicationStatus.replace("; ", " · "))}</dd>
         <dt>신청 방법</dt><dd>${escape(policy.application)}</dd></dl>
         <p class="note">최신 모집 일정과 추가 서류는 공식 공고에서 확인하세요.</p>
+        <p><a class="application-link" href="${escape(applicationLink.url)}">${escape(applicationLink.label)}</a></p>
         <h3>준비 서류 체크리스트</h3>
         ${policy.documents.map(({ name, issuer }, index) => {
           const key = policy.id + "-" + index;
@@ -393,7 +425,7 @@ function startApp(data) {
         main.querySelector("#question-error").textContent = "답변을 선택해 주세요.";
         return;
       }
-      answers[flow.current.id] = value;
+      saveAnswer(flow.current.id, value);
       flow.history.push(flow.current.id);
       flow.revisit = flow.revisit.filter(id => id !== flow.current.id);
       nextQuestion();
@@ -406,6 +438,11 @@ function startApp(data) {
     switch (button.dataset.action) {
       case "recommend": startQuestions(policies, () => results(policies)); break;
       case "check": startQuestions([item], () => results([item])); break;
+      case "continue": {
+        const items = viewItems;
+        startQuestions(items, () => results(items));
+        break;
+      }
       case "detail": details(item, returnTo); break;
       case "previous": {
         const prior = flow.history.pop();
@@ -418,12 +455,19 @@ function startApp(data) {
       }
       case "finish-edit": {
         const value = new FormData(main.querySelector("#question")).get("answer");
-        if (value) answers[flow.current.id] = value;
+        if (value) saveAnswer(flow.current.id, value);
         flow.back();
         break;
       }
     }
   });
+  function saveAnswer(id, value) {
+    if (id === "birthYear" && answers[id] !== value) {
+      delete answers.birthMonth;
+      delete answers.jobAge;
+    }
+    answers[id] = value;
+  }
   main.addEventListener("change", event => {
     const key = event.target.dataset.document;
     if (!key) return;
